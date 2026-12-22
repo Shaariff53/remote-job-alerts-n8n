@@ -1,0 +1,236 @@
+{
+  "id": "remoteJobAlerts1",
+  "name": "Remote job alerts",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "1",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "2",
+      "name": "Every morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a",
+              "name": "country",
+              "value": "PK",
+              "type": "string"
+            },
+            {
+              "id": "b",
+              "name": "searches",
+              "value": "python,data scientist,machine learning",
+              "type": "string"
+            },
+            {
+              "id": "c",
+              "name": "includeTitles",
+              "value": "data,python,machine learning,ai,software,developer",
+              "type": "string"
+            },
+            {
+              "id": "d",
+              "name": "excludeTitles",
+              "value": "senior,sr,staff,principal,lead,manager,director,head",
+              "type": "string"
+            },
+            {
+              "id": "e",
+              "name": "maxAgeDays",
+              "value": 14,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const s = $input.first().json;\nreturn s.searches.split(',').map((q) => ({ json: { q: q.trim(), country: s.country } }));"
+      },
+      "id": "4",
+      "name": "One item per search",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://himalayas.app/jobs/api/search",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.q }}"
+            },
+            {
+              "name": "country",
+              "value": "={{ $json.country }}"
+            },
+            {
+              "name": "sort",
+              "value": "recent"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "id": "5",
+      "name": "Search Himalayas",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node, mode: Run Once for All Items.\n// Input: one item per API page, each with a `jobs` array. Output: one item per matching job.\nconst settings = $('Settings').first().json;\nconst words = (text) => text.split(',').map((w) => w.trim().toLowerCase()).filter(Boolean);\nconst include = words(settings.includeTitles);\nconst exclude = words(settings.excludeTitles);\nconst has = (title, list) =>\n  list.some((w) => new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}([^a-z0-9]|$)`).test(title));\n\n// Links already reported by earlier scheduled runs. n8n saves this only for active workflows.\nconst memory = $getWorkflowStaticData('global');\nconst seen = new Set(memory.seen ?? []);\nconst oldest = Date.now() / 1000 - settings.maxAgeDays * 86400;\nconst matches = [];\n\nfor (const { json } of $input.all()) {\n  for (const job of json.jobs ?? []) {\n    const title = (job.title ?? '').toLowerCase();\n    const url = (job.applicationLink ?? '').split('?')[0];\n    if (!url || seen.has(url)) continue;\n    if (!has(title, include) || has(title, exclude)) continue;\n    if (job.pubDate < oldest) continue;\n    seen.add(url);\n    matches.push({\n      title: job.title,\n      company: job.companyName,\n      type: job.employmentType,\n      salary: job.minSalary ? `${job.currency} ${job.minSalary}-${job.maxSalary} (${job.salaryPeriod})` : 'Not stated',\n      posted: new Date(job.pubDate * 1000).toISOString().slice(0, 10),\n      url,\n    });\n  }\n}\n\nmemory.seen = [...seen].slice(-1000);\nreturn matches.map((json) => ({ json }));\n"
+      },
+      "id": "6",
+      "name": "Filter and remove duplicates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node, mode: Run Once for All Items. Turns the matches into one Markdown message.\nconst jobs = $input.all().map((item) => item.json).sort((a, b) => b.posted.localeCompare(a.posted));\nconst lines = jobs.map((j) => `- **${j.title}**, ${j.company} (${j.type}, ${j.salary}, posted ${j.posted})\\n  ${j.url}`);\nreturn [{ json: { count: jobs.length, digest: `## ${jobs.length} new remote jobs\\n\\n${lines.join('\\n')}` } }];\n"
+      },
+      "id": "7",
+      "name": "Build digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        100
+      ]
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every morning": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "One item per search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per search": {
+      "main": [
+        [
+          {
+            "node": "Search Himalayas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Himalayas": {
+      "main": [
+        [
+          {
+            "node": "Filter and remove duplicates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter and remove duplicates": {
+      "main": [
+        [
+          {
+            "node": "Build digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
